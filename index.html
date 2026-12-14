@@ -138,7 +138,16 @@ function migrate(){
  if(!Array.isArray(data.laundry))data.laundry=[];data.days=data.days||{};data.settings=Object.assign({notify:false,examDate:'2027-06-01'},data.settings||{});
 }
 migrate();
-const save=()=>localStorage.setItem(KEY,JSON.stringify(data));
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}};
+/* --- IndexedDB: фото хранятся отдельно, места хватит на годы --- */
+let idb=null;const photoCache={};
+const idbOpen=()=>new Promise(res=>{if(idb)return res(idb);try{const q=indexedDB.open('mylifeos',1);q.onupgradeneeded=()=>{q.result.createObjectStore('photos')};q.onsuccess=()=>{idb=q.result;res(idb)};q.onerror=()=>res(null)}catch(e){res(null)}});
+const idbSet=(k,v)=>idbOpen().then(db=>db?new Promise(res=>{try{const tx=db.transaction('photos','readwrite');tx.objectStore('photos').put(v,k);tx.oncomplete=()=>res(true);tx.onerror=()=>res(false)}catch(e){res(false)}}):Promise.resolve(false));
+const idbGet=k=>idbOpen().then(db=>db?new Promise(res=>{try{const rq=db.transaction('photos','readonly').objectStore('photos').get(k);rq.onsuccess=()=>res(rq.result||null);rq.onerror=()=>res(null)}catch(e){res(null)}}):Promise.resolve(null));
+const idbDel=k=>idbOpen().then(db=>{if(!db)return;try{db.transaction('photos','readwrite').objectStore('photos').delete(k)}catch(e){}});
+let photoSeq=0;
+async function photosToIDB(){if(!await idbOpen())return;const ops=[];Object.keys(data.days||{}).forEach(k=>{const d=data.days[k];if(!d||!Array.isArray(d.photos))return;const keep=[];d.photos.forEach((u,i)=>{if(typeof u==='string'&&u.startsWith('data:image')){const id='ph_'+k+'_'+(photoSeq++);ops.push([id,u]);keep.push(id)}else if(typeof u==='string'&&u)keep.push(u)});d.photos=keep});for(const [id,u] of ops){await idbSet(id,u);photoCache[id]=u}if(ops.length)save()}
+function photoURL(id){if(!id)return Promise.resolve(null);if(id.startsWith('data:image'))return Promise.resolve(id);if(photoCache[id])return Promise.resolve(photoCache[id]);return idbGet(id).then(u=>{if(u)photoCache[id]=u;return u})}
 let selected=new Date().toLocaleDateString('en-CA');
 let planFilter='all';
 let editId=null;
@@ -254,7 +263,8 @@ function renderGrowth(){
 }
 function renderJournalList(){
  const ks=Object.keys(data.days).filter(k=>{const d=data.days[k];return d&&(d.note||d.thanks)}).sort().reverse().slice(0,12);
- $('#journalList').innerHTML=ks.length?ks.map(k=>{const d=data.days[k];return `<div class="entry"><div class="between"><b>${esc(dateLabel(k))}</b><span>${d.mood||''}</span></div>${d.note?`<p>${esc(d.note)}</p>`:''}${d.thanks?`<p class="thanks">✧ ${esc(d.thanks)}</p>`:''}${d.photos&&d.photos.length?`<div class="photorow">${d.photos.map(u=>`<img src="${u}" alt="фото">`).join('')}</div>`:''}</div>`}).join(''):'<div class="empty">Записей пока нет. Лес молчит вместе с тобой.</div>'
+ $('#journalList').innerHTML=ks.length?ks.map(k=>{const d=data.days[k];return `<div class="entry"><div class="between"><b>${esc(dateLabel(k))}</b><span>${d.mood||''}</span></div>${d.note?`<p>${esc(d.note)}</p>`:''}${d.thanks?`<p class="thanks">✧ ${esc(d.thanks)}</p>`:''}${d.photos&&d.photos.length?`<div class="photorow">${d.photos.map((id,i)=>`<img data-limg="${k}__${i}" alt="фото">`).join('')}</div>`:''}</div>`}).join(''):'<div class="empty">Записей пока нет. Лес молчит вместе с тобой.</div>'
+ document.querySelectorAll('#journalList img[data-limg]').forEach(img=>{const p=img.dataset.limg.split('__');const dd=data.days[p[0]];const id=dd&&dd.photos?dd.photos[+p[1]]:'';photoURL(id).then(u=>{if(u)img.src=u})});
 }
 function barChart(vals,labels,color){
  const n=vals.length;if(!n)return '';
@@ -368,9 +378,9 @@ $('#energy').onclick=e=>{const b=e.target.closest('[data-energy]');if(b){const x
 $('#saveFocus').onclick=()=>{getDay(selected,true).focus=$('#focusInput').value;save();toast('Фокус сохранён')};
 $('#saveJournal').onclick=()=>{const x=getDay(selected,true);x.note=$('#journalNote').value;x.thanks=$('#journalThanks').value;save();renderJournalList();renderInsights();toast('Запись сохранена')};
 $('#addPhotoBtn').onclick=()=>$('#journalPhotoInput').click();
-$('#journalPhotoInput').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const img=new Image();img.onload=()=>{const max=1280;let w=img.width,h=img.height;if(w>max||h>max){const k=max/Math.max(w,h);w=Math.round(w*k);h=Math.round(h*k)}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);const url=c.toDataURL('image/jpeg',.82);const x=getDay(selected,true);x.photos=x.photos||[];x.photos.push(url);save();renderJournalPhotos();toast('Фото добавлено')};img.onerror=()=>toast('Не удалось прочитать фото');img.src=r.result};r.readAsDataURL(f);e.target.value=''};
-function renderJournalPhotos(){const x=data.days[selected];const box=$('#journalPhotos');const ps=x&&x.photos?x.photos:[];box.innerHTML=ps.length?ps.map((u,i)=>`<span class="pchip"><img src="${u}" data-pdel="${i}"><button class="pdel" data-pdel="${i}" title="Удалить">×</button></span>`).join(''):'<span class="tiny muted">Фото появится здесь — по кнопке 📷</span>'}
-$('#journalPhotos').onclick=e=>{const b=e.target.closest('[data-pdel]');if(!b)return;if(confirm('Удалить это фото?')){const x=getDay(selected,true);x.photos.splice(+b.dataset.pdel,1);save();renderJournalPhotos()}};
+$('#journalPhotoInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=async()=>{const img=new Image();img.onload=async()=>{const max=1280;let w=img.width,h=img.height;if(w>max||h>max){const k=max/Math.max(w,h);w=Math.round(w*k);h=Math.round(h*k)}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);const url=c.toDataURL('image/jpeg',.82);const x=getDay(selected,true);x.photos=x.photos||[];const id='ph_'+selected+'_'+Date.now().toString(36)+'_'+(photoSeq++);const ok=await idbSet(id,url);if(ok){photoCache[id]=url;x.photos.push(id)}else{x.photos.push(url)}save();renderJournalPhotos();toast('Фото добавлено')};img.onerror=()=>toast('Не удалось прочитать фото');img.src=r.result};r.readAsDataURL(f);e.target.value=''};
+function renderJournalPhotos(){const x=data.days[selected];const box=$('#journalPhotos');const ps=x&&x.photos?x.photos:[];if(!ps.length){box.innerHTML='<span class="tiny muted">Фото появится здесь — по кнопке 📷</span>';return}box.innerHTML=ps.map((id,i)=>`<span class="pchip"><img data-pimg="${i}" data-pdel="${i}" alt="фото"><button class="pdel" data-pdel="${i}" title="Удалить">×</button></span>`).join('');ps.forEach((id,i)=>{photoURL(id).then(u=>{const img=box.querySelector('[data-pimg="'+i+'"]');if(img&&u)img.src=u})})}
+$('#journalPhotos').onclick=e=>{const b=e.target.closest('[data-pdel]');if(!b)return;if(confirm('Удалить это фото?')){const x=getDay(selected,true);const arr=x.photos||[];const oldId=arr[+b.dataset.pdel];arr.splice(+b.dataset.pdel,1);x.photos=arr;if(oldId){idbDel(oldId);delete photoCache[oldId]}save();renderJournalPhotos()}};
 $('#addStudent').onclick=()=>{const n=$('#studentName').value.trim();if(!n)return;data.students.push({id:Date.now().toString(36),name:n,slot:$('#studentSlot').value.trim()});$('#studentName').value='';$('#studentSlot').value='';save();render();toast('Ученик добавлен')};
 $('#addLesson').onclick=()=>{const min=+$('#lessonMin').value||0;data.lessons.push({id:Date.now().toString(36),studentId:$('#lessonStudent').value,date:$('#lessonDate').value||today(),minutes:min,note:$('#lessonNote').value.trim()});$('#lessonNote').value='';$('#lessonMin').value='';save();render();toast('Занятие записано')};
 $('#addWo').onclick=()=>{const min=+$('#woMin').value||30;data.workouts.push({id:Date.now().toString(36),date:selected,type:$('#woType').value,minutes:min});$('#woMin').value='';save();render();toast('Тренировка записана')};
@@ -401,9 +411,9 @@ function checkDue(){
  tasksFor(k).forEach(task=>{if(!isDone(task,k)&&task.time===t&&!sessionStorage.getItem('nf-'+task.id)){try{new Notification('MY LIFE OS',{body:'Пора: '+task.name})}catch(e){}try{sessionStorage.setItem('nf-'+task.id,'1')}catch(e){}}})
 }
 setInterval(checkDue,30000);
-$('#backup').onclick=()=>{const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='my-life-os-forest-backup.json';a.click();URL.revokeObjectURL(a.href);toast('Резервная копия создана')};
+$('#backup').onclick=async()=>{toast('Собираю копию…');const copy=JSON.parse(JSON.stringify(data));const need=new Set();Object.values(copy.days||{}).forEach(d=>{(d&&d.photos||[]).forEach(p=>{if(typeof p==='string'&&!p.startsWith('data:image'))need.add(p)})});for(const id of need){const u=await photoURL(id);if(!u)continue;Object.values(copy.days).forEach(d=>{if(d&&Array.isArray(d.photos))d.photos=d.photos.map(p=>p===id?u:p)})}const blob=new Blob([JSON.stringify(copy,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='my-life-os-forest-backup.json';a.click();URL.revokeObjectURL(a.href);toast('Резервная копия создана')};
 $('#restore').onclick=()=>$('#file').click();
-$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const x=JSON.parse(r.result);if(!Array.isArray(x.tasks)||!x.days)throw Error();if(confirm('Заменить текущие данные копией?')){data={...base,...x};migrate();save();render();renderTopNote();toast('Данные восстановлены')}}catch(_){alert('Не удалось прочитать эту резервную копию MY LIFE OS')}};r.readAsText(f);e.target.value=''};
+$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const x=JSON.parse(r.result);if(!Array.isArray(x.tasks)||!x.days)throw Error();if(confirm('Заменить текущие данные копией?')){data={...base,...x};migrate();photosToIDB().then(()=>{save();render();renderTopNote();toast('Данные восстановлены')})}}catch(_){alert('Не удалось прочитать эту резервную копию MY LIFE OS')}};r.readAsText(f);e.target.value=''};
 $('#lessonDate').value=today();
 
 const DAYS=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
@@ -449,7 +459,7 @@ function buildReport(){
   '6. Состояние: '+(x.mood||'—')+' · энергия '+(x.energy?x.energy+'/5':'—')].join('\n')}
 function fallbackCopy(txt,done){const ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done()}catch(e){window.prompt('Скопируй отчёт вручную:',txt)}ta.remove()}
 
-render();renderTopNote();checkDue();
+photosToIDB().then(()=>{render();renderTopNote();checkDue()});
 </script>
 <script>
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
