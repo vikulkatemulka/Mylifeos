@@ -1,7 +1,22 @@
-const CACHE='mylifeos-v8-6';
-self.addEventListener('install',e=>{self.skipWaiting()});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
-self.addEventListener('fetch',e=>{
- if(e.request.method!=='GET')return;
- e.respondWith(fetch(e.request).then(r=>{try{const cp=r.clone();caches.open(CACHE).then(c=>c.put(e.request,cp))}catch(_){}return r}).catch(()=>caches.match(e.request)));
+// MY LIFE OS sw.js v8.7 — только пропуск в сеть, без кэша страниц.
+// Сайт всегда берётся из сети — старые версии больше не подсовываются.
+const CACHE = 'my-life-os-v8.7-passthrough';
+
+self.addEventListener('install', function (e) {
+  self.skipWaiting();
+  e && e.waitUntil && e.waitUntil(Promise.resolve());
+});
+
+self.addEventListener('activate', function (e) {
+  e.waitUntil((async function () {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)));
+    } catch (err) {}
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', function (e) {
+  // ничего не перехватываем: запрос идёт прямо в сеть
 });
