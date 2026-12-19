@@ -1,6 +1,6 @@
-// MY LIFE OS sw.js v8.7 — только пропуск в сеть, без кэша страниц.
+// MY LIFE OS sw.js v9.0 — только пропуск в сеть, без кэша страниц.
 // Сайт всегда берётся из сети — старые версии больше не подсовываются.
-const CACHE = 'my-life-os-v8.7-passthrough';
+const CACHE = 'my-life-os-v9.0-passthrough';
 
 self.addEventListener('install', function (e) {
   self.skipWaiting();
